@@ -1,6 +1,16 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Finder is waiting for this server’s proxy settings. Open Immich Gallery to reconnect.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il Finder è in attesa delle impostazioni proxy per questo server. Apri Immich Gallery per riconnetterti."
+          }
+        }
+      }
+    },
     "For SOCKS5 authentication, enter a username and password of up to 255 bytes each.": {
       "localizations": {
         "it": {
@@ -47,16 +57,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Inserisci il nome host del server Immich. macOS può ignorare il proxy per gli indirizzi IP e per localhost."
-          }
-        }
-      }
-    },
-    "Finder access is paused while this server uses a proxy.": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "L’accesso dal Finder è sospeso mentre questo server usa un proxy."
           }
         }
       }

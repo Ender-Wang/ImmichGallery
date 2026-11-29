@@ -56,44 +56,59 @@ enum MacTransferCache {
     }
 }
 
+struct ProxiedVideoRange {
+    static let maximumLength = 2 * 1024 * 1024
+
+    let data: Data
+    let totalLength: Int64
+    let contentType: String
+
+    static func metadata(_ response: HTTPURLResponse, offset: Int64, length: Int) throws
+        -> (length: Int, totalLength: Int64, contentType: String) {
+        let range = response.value(forHTTPHeaderField: "Content-Range") ?? ""
+        let fields = range.split(separator: " ", maxSplits: 1)
+        let span = fields.last?.split(separator: "/", maxSplits: 1) ?? []
+        let bounds = span.first?.split(separator: "-", maxSplits: 1) ?? []
+        let encoding = response.value(forHTTPHeaderField: "Content-Encoding")?.lowercased() ?? "identity"
+        guard response.statusCode == 206, encoding == "identity",
+              fields.count == 2, fields[0].lowercased() == "bytes", span.count == 2, bounds.count == 2,
+              let first = Int64(bounds[0]), first == offset, first >= 0,
+              let last = Int64(bounds[1]), last >= first,
+              let total = Int64(span[1]), last < total,
+              last - first + 1 == min(Int64(length), total - first) else { throw URLError(.badServerResponse) }
+        guard let mime = response.mimeType, let type = UTType(mimeType: mime), type.conforms(to: .movie) else {
+            throw URLError(.cannotDecodeContentData)
+        }
+        return (Int(last - first + 1), total, type.identifier)
+    }
+}
+
 extension ImmichClient {
-    func downloadVideoForPlayback(_ id: String) async throws -> URL {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.urlCache = nil
-        configuration.timeoutIntervalForResource = 300
-        configuration.httpAdditionalHeaders = ["User-Agent": Self.userAgent]
-        let downloadSession = dedicatedSession(configuration)
-        defer { invalidateSession(downloadSession, cancelPending: false) }
-        let progress = PlaybackDownloadLimit()
+    func videoRange(_ id: String, offset: Int64, length: Int, session: URLSession) async throws -> ProxiedVideoRange {
+        guard offset >= 0, (1...ProxiedVideoRange.maximumLength).contains(length) else { throw URLError(.badURL) }
+        let (last, overflow) = offset.addingReportingOverflow(Int64(length - 1))
+        guard !overflow else { throw URLError(.badURL) }
+        var request = try request("assets/\(id)/video/playback")
+        request.setValue("bytes=\(offset)-\(last)", forHTTPHeaderField: "Range")
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        let progress = VideoRangeLimit(length: length)
         let temporary: URL
         let response: URLResponse
         do {
-            (temporary, response) = try await download(for: request("assets/\(id)/video/playback"), delegate: progress, session: downloadSession)
+            (temporary, response) = try await download(for: request, delegate: progress, session: session)
         } catch {
-            if progress.exceeded.withLock({ $0 }) { throw PlaybackDownloadLimit.tooLarge }
+            if progress.exceeded.withLock({ $0 }) { throw URLError(.badServerResponse) }
             throw error
         }
         defer { try? FileManager.default.removeItem(at: temporary) }
-        let status = (response as? HTTPURLResponse)?.statusCode
-        if status == 401 { throw ImmichError.unauthorized(nil) }
-        if status == 407, proxy?.transport == .httpConnect { throw ImmichError.proxyAuthentication }
-        guard status == 200 else { throw ImmichError.http(status ?? 0, nil) }
-        let size = try temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-        guard size <= PlaybackDownloadLimit.maxBytes else { throw PlaybackDownloadLimit.tooLarge }
-        guard let mime = response.mimeType, let type = UTType(mimeType: mime),
-              type.conforms(to: .movie), let fileExtension = type.preferredFilenameExtension else {
-            throw ImmichError.http(415, String(localized: "This video format cannot be downloaded for proxy playback."))
-        }
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        if http.statusCode == 401 { throw ImmichError.unauthorized(nil) }
+        if http.statusCode == 407, proxy?.transport == .httpConnect { throw ImmichError.proxyAuthentication }
+        let metadata = try ProxiedVideoRange.metadata(http, offset: offset, length: length)
+        guard try temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize == metadata.length else { throw URLError(.badServerResponse) }
         try Task.checkCancellation()
-        let folder = try MacTransferCache.create(preview: true, root: transferRoot ?? MacTransferCache.root)
-        do {
-            let destination = folder.appendingPathComponent("Video").appendingPathExtension(fileExtension)
-            try FileManager.default.moveItem(at: temporary, to: destination)
-            return destination
-        } catch {
-            MacTransferCache.release(folder, remove: true)
-            throw error
-        }
+        let data = try Data(contentsOf: temporary)
+        return ProxiedVideoRange(data: data, totalLength: metadata.totalLength, contentType: metadata.contentType)
     }
 
     func macIntegrationOriginal(_ id: String, preview: Bool = false) async throws -> URL {
@@ -119,16 +134,15 @@ extension ImmichClient {
     }
 }
 
-private final class PlaybackDownloadLimit: NSObject, URLSessionDownloadDelegate, Sendable {
-    static let maxBytes: Int64 = 512 * 1024 * 1024
-    static var tooLarge: ImmichError {
-        .http(413, String(localized: "This video is larger than the 512 MiB limit for proxy playback."))
-    }
+private final class VideoRangeLimit: NSObject, URLSessionDownloadDelegate, Sendable {
+    private let maximumLength: Int64
     let exceeded = Mutex(false)
+
+    init(length: Int) { maximumLength = Int64(length) }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
                     totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        if max(totalBytesWritten, totalBytesExpectedToWrite) > Self.maxBytes {
+        if max(totalBytesWritten, totalBytesExpectedToWrite) > maximumLength {
             exceeded.withLock { $0 = true }
             downloadTask.cancel()
         }

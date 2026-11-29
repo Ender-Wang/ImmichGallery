@@ -1,6 +1,46 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Couldn’t stream this video through the proxy.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile riprodurre questo video in streaming tramite il proxy."
+          }
+        }
+      }
+    },
+    "Finder is waiting for this server’s proxy settings.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il Finder è in attesa delle impostazioni proxy per questo server."
+          }
+        }
+      }
+    },
+    "Reconnect Proxy": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Riconnetti proxy"
+          }
+        }
+      }
+    },
+    "The saved proxy is invalid. Edit or clear the proxy settings for this server.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il proxy salvato non è valido. Modifica o rimuovi le impostazioni proxy per questo server."
+          }
+        }
+      }
+    },
     "For SOCKS5 authentication, enter a username and password of up to 255 bytes each.": {
       "localizations": {
         "it": {
@@ -41,16 +81,6 @@
         }
       }
     },
-    "Downloading video…": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Download del video…"
-          }
-        }
-      }
-    },
     "Enter a proxy hostname or IP address and a port from 1 to 65535. Enter a username if you supply a password.": {
       "localizations": {
         "it": {
@@ -67,16 +97,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Inserisci il nome host del server Immich. macOS può ignorare il proxy per gli indirizzi IP e per localhost."
-          }
-        }
-      }
-    },
-    "Finder access is paused while this server uses a proxy.": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "L’accesso dal Finder è sospeso mentre questo server usa un proxy."
           }
         }
       }
@@ -161,16 +181,6 @@
         }
       }
     },
-    "Proxy…": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Proxy…"
-          }
-        }
-      }
-    },
     "Server Proxy": {
       "localizations": {
         "it": {
@@ -207,26 +217,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Il server ha risposto per un altro account."
-          }
-        }
-      }
-    },
-    "This video format cannot be downloaded for proxy playback.": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Non è possibile scaricare questo formato video per la riproduzione tramite proxy."
-          }
-        }
-      }
-    },
-    "This video is larger than the 512 MiB limit for proxy playback.": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Questo video supera il limite di 512 MiB per la riproduzione tramite proxy."
           }
         }
       }

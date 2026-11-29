@@ -24,6 +24,9 @@ import Network
         let legacy = Data(#"{"host":"127.0.0.1","port":3128,"username":"fixture","password":"initial"}"#.utf8)
         let proxy = try JSONDecoder().decode(ServerProxy.self, from: legacy)
         precondition(proxy.transport == .httpConnect && proxy.port == 3128 && proxy.password == "initial")
+        try checkProfileRecovery()
+        try checkVideoRanges()
+        try checkFinderRoute()
         let changed = try ServerProxy(transport: .httpConnect, host: "127.0.0.1", port: "3128", username: "fixture", password: "changed")
         let socks = try ServerProxy(transport: .socks5, host: "127.0.0.1", port: "3128", username: "fixture", password: "changed")
         let anonymous = try ServerProxy(transport: .socks5, host: "127.0.0.1", port: "3128", username: "", password: "")
@@ -87,6 +90,61 @@ import Network
         guard case ImmichError.proxyAuthentication = ImmichClient.proxyError(denied) else {
             preconditionFailure("A rejected CONNECT login must stay separate from Immich's 401")
         }
-        print("Legacy profiles, HTTP CONNECT and SOCKS5 settings, and session isolation passed.")
+        print("Proxy profile recovery, byte ranges, Finder routing, and session isolation passed.")
+    }
+
+    private static func checkProfileRecovery() throws {
+        let stored = Data("""
+        {
+          "legacy": {"host":"127.0.0.1","port":3128},
+          "broken": {"transport":"socks5","host":"127.0.0.1","port":0},
+          "wrongShape": "unused",
+          "nullEntry": null
+        }
+        """.utf8)
+        typealias Profiles = [String: AccountVault.ProxyProfile]
+        let profiles = try JSONDecoder().decode(Profiles.self, from: stored)
+        guard case .configured(let legacy) = profiles["legacy"] else { preconditionFailure("A valid profile must remain readable") }
+        precondition(legacy.transport == .httpConnect)
+        for key in ["broken", "wrongShape", "nullEntry"] {
+            precondition(profiles[key] == .invalid)
+        }
+        let rewritten = try JSONDecoder().decode(Profiles.self, from: JSONEncoder().encode(profiles))
+        precondition(rewritten == profiles && rewritten["missing"] == nil)
+    }
+
+    private static func checkVideoRanges() throws {
+        let url = URL(string: "https://photos.example.test/api/assets/example/video/playback")!
+        func response(status: Int = 206, range: String, encoding: String = "identity") -> HTTPURLResponse {
+            HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: [
+                "Content-Type": "video/mp4", "Content-Range": range, "Content-Encoding": encoding,
+            ])!
+        }
+        let metadata = try ProxiedVideoRange.metadata(response(range: "bytes 8-11/12"), offset: 8, length: 6)
+        precondition(metadata.length == 4 && metadata.totalLength == 12 && metadata.contentType == "public.mpeg-4")
+        for invalid in [
+            response(status: 200, range: "bytes 8-11/12"),
+            response(range: "bytes 0-3/12"),
+            response(range: "bytes 8-9/14"),
+            response(range: "bytes 8-13/12"),
+            response(range: "bytes 8-11/12", encoding: "gzip"),
+        ] {
+            do {
+                _ = try ProxiedVideoRange.metadata(invalid, offset: 8, length: 6)
+                preconditionFailure("Accepted an invalid ranged response")
+            } catch let error as URLError where error.code == .badServerResponse {}
+        }
+    }
+
+    private static func checkFinderRoute() throws {
+        let revision = UUID()
+        precondition(FinderProxyRoute.stored(Data()) == .paused)
+        precondition(FinderProxyRoute.stored(Data("bad route".utf8)).isPaused)
+        for route in [FinderProxyRoute.pending(revision), .proxied(revision)] {
+            let data = try JSONEncoder().encode(route)
+            precondition(FinderProxyRoute.stored(data) == route)
+        }
+        let invalidDirectMarker = try JSONEncoder().encode(FinderProxyRoute.system)
+        precondition(FinderProxyRoute.stored(invalidDirectMarker) == .paused)
     }
 }

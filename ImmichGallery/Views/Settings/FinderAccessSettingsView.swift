@@ -20,9 +20,7 @@ struct FinderAccessSettingsView: View {
                 Section { Text("Sign in to show an account in Finder.").foregroundStyle(.secondary) }
             }
             ForEach(app.entries) { entry in
-                FinderAccessAccountSection(entry: entry, model: model,
-                                           proxyEnabled: app.proxyServers.contains(ServerProxy.serverKey(entry.account.serverURL)),
-                                           confirmingOff: $confirmingOff)
+                FinderAccessAccountSection(entry: entry, model: model, confirmingOff: $confirmingOff)
             }
             let orphans = model.locations.filter { location in
                 !app.entries.contains { FinderAccess.domainIdentifier(apiURL: $0.account.apiURL, userID: $0.userID) == location.id }
@@ -72,7 +70,6 @@ struct FinderAccessSettingsView: View {
 private struct FinderAccessAccountSection: View {
     let entry: AccountVault.Entry
     let model: FinderAccessModel
-    let proxyEnabled: Bool
     @Binding var confirmingOff: AccountVault.Entry?
 
     private var domainID: String { FinderAccess.domainIdentifier(apiURL: entry.account.apiURL, userID: entry.userID) }
@@ -92,10 +89,10 @@ private struct FinderAccessAccountSection: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                .disabled(busy || !model.available || (proxyEnabled && location == nil))
+                .disabled(busy || !model.available)
                 if busy { ProgressView().controlSize(.small) }
             }
-            if let configuration, !proxyEnabled {
+            if let configuration {
                 Toggle(isOn: Binding(get: { configuration.allowChanges }, set: { model.setOptions(domainID, allowChanges: $0) })) {
                     VStack(alignment: .leading) {
                         Text("Allow Changes")
@@ -121,9 +118,13 @@ private struct FinderAccessAccountSection: View {
                     }
                 }.disabled(busy)
             }
+            if let location, location.proxyRoute != .system {
+                Button("Reconnect Proxy") { Task { await model.retryProxy(for: entry) } }
+                    .disabled(busy)
+            }
         } footer: {
-            if proxyEnabled {
-                Text("Finder access is paused while this server uses a proxy.")
+            if location?.proxyRoute.isPaused == true {
+                Text("Finder is waiting for this server’s proxy settings.")
                     .font(.caption).foregroundStyle(.secondary)
             } else if location == nil {
                 if case .apiKey = entry.account.credential {

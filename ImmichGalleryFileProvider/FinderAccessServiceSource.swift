@@ -57,6 +57,23 @@ final class FinderAccessServiceSource: NSObject, NSFileProviderServiceSource, Fi
         }
     }
 
+    func setProxyProfile(_ profile: Data, revision: String, reply: @escaping @Sendable (NSError?) -> Void) {
+        guard let owner, let revision = UUID(uuidString: revision),
+              FinderAccess.proxyRoute(for: owner.domainID) == .pending(revision),
+              let configuration = FinderAccess.loadConfiguration(owner.domainID) else {
+            reply(NSError(domain: NSCocoaErrorDomain, code: NSFileReadCorruptFileError))
+            return
+        }
+        do {
+            _ = try JSONDecoder().decode(ServerProxy.self, from: profile)
+            try ServerProxy.validateOrigin(configuration.apiURL)
+            try FinderCredentialStore.saveProxy(profile, domain: owner.domainID, revision: revision)
+            reply(nil)
+        } catch {
+            reply(error as NSError)
+        }
+    }
+
     /// `anchor apple generic and identifier "<app>" and certificate leaf[subject.OU] = "<team>"`, from this
     /// extension's own signature and Info.plist.
     static let appRequirement: String? = {

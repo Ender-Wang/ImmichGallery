@@ -20,6 +20,7 @@ struct LoginView: View {
     @State private var apiKey = ""
     @State private var proxyDraft = ServerProxyDraft()
     @State private var proxyDraftServer: String?
+    @State private var proxyDraftEdited = false
     @State private var proxyReadError: String?
     @State private var method = Method.password
     /// The server's single sign-on button text, when it offers OAuth.
@@ -73,21 +74,38 @@ struct LoginView: View {
         .disabled(isWorking)
         .onAppear { focused = .server }
         .onChange(of: serverKey, initial: true) { _, key in
+            guard !proxyDraftEdited || proxyDraftServer != key else { return }
             do {
-                proxyDraft = try savedProxyDraft(for: key)
+                let saved = try savedProxyDraft(for: key)
+                // Keep typed values while entering a new address. An already-saved server owns its route.
+                if proxyDraftEdited, saved == nil { return }
+                proxyDraft = saved ?? ServerProxyDraft()
                 proxyDraftServer = key
+                proxyDraftEdited = false
                 if errorMessage == proxyReadError { errorMessage = nil }
                 proxyReadError = nil
             } catch {
+                proxyDraft = ServerProxyDraft()
+                proxyDraftServer = key
+                proxyDraftEdited = false
                 proxyReadError = error.localizedDescription
                 errorMessage = proxyReadError
             }
         }
     }
 
-    private func savedProxyDraft(for key: String?) throws -> ServerProxyDraft {
-        let profiles = try AccountVault.loadProxies()
-        return ServerProxyDraft(key.flatMap { profiles[$0] })
+    private func savedProxyDraft(for key: String?) throws -> ServerProxyDraft? {
+        try key.flatMap { try AccountVault.proxy(for: $0) }.map(ServerProxyDraft.init)
+    }
+
+    private var editableProxyDraft: Binding<ServerProxyDraft> {
+        Binding(get: { proxyDraft }, set: { draft in
+            proxyDraftEdited = true
+            proxyDraftServer = serverKey
+            proxyDraft = draft
+            if errorMessage == proxyReadError { errorMessage = nil }
+            proxyReadError = nil
+        })
     }
 
     private var subtitle: String {
@@ -104,7 +122,7 @@ struct LoginView: View {
                 .controlSize(.large)
                 .focused($focused, equals: .server)
                 .onSubmit(connect)
-            ServerProxyFields(draft: $proxyDraft)
+            ServerProxyFields(draft: editableProxyDraft)
             primaryButton("Continue", action: connect)
                 .disabled(serverText.trimmingCharacters(in: .whitespaces).isEmpty || proxyReadError != nil)
         }
@@ -195,7 +213,12 @@ struct LoginView: View {
     private func connect() {
         guard proxyReadError == nil else { return }
         run {
-            let draft = proxyDraftServer == serverKey ? proxyDraft : try savedProxyDraft(for: serverKey)
+            let draft: ServerProxyDraft
+            if proxyDraftEdited, proxyDraftServer == serverKey {
+                draft = proxyDraft
+            } else {
+                draft = try savedProxyDraft(for: serverKey) ?? (proxyDraftEdited ? proxyDraft : ServerProxyDraft())
+            }
             let client = try await ImmichClient.discover(serverText, proxy: draft.value())
             async let features = try? client.serverFeatures()
             async let version = try? client.serverVersion()

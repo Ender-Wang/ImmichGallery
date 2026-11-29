@@ -12,7 +12,9 @@ enum AccountVault {
     static var legacyAccountForMigration: AccountStore.Account? { nil }
     @MainActor static var restoreReads = 0
     @MainActor static func loadEntries() throws -> [Entry] { restoreReads += 1; return [] }
-    static func loadProxies() throws -> [String: ServerProxy] { [:] }
+    enum ProxyProfile: Equatable { case configured(ServerProxy), invalid }
+    static func proxyProfile(for key: String) throws -> ProxyProfile? { nil }
+    static func proxy(for key: String) throws -> ServerProxy? { nil }
     static func selectedEntry() throws -> Entry? { nil }
     static func remove(_ id: String) throws { fatalError("No credential access") }
     static func select(_ id: String) throws { fatalError("No credential access") }

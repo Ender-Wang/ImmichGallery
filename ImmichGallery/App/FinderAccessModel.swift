@@ -17,6 +17,7 @@ final class FinderAccessModel {
         let id: String
         var displayName: String
         var configuration: FinderAccessConfiguration?
+        var proxyRoute: FinderProxyRoute
     }
 
     private(set) var locations: [Location] = []
@@ -55,16 +56,17 @@ final class FinderAccessModel {
             let domains = try await NSFileProviderManager.domains()
             locations = domains.map { domain in
                 Location(id: domain.identifier.rawValue, displayName: domain.displayName,
-                         configuration: FinderAccess.loadConfiguration(domain.identifier.rawValue))
+                         configuration: FinderAccess.loadConfiguration(domain.identifier.rawValue),
+                         proxyRoute: FinderAccess.proxyRoute(for: domain.identifier.rawValue))
             }.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
         } catch {
             locations = []
         }
     }
 
-    /// Pause existing domains before committing the route, without deleting a Finder key or pending changes.
+    /// Stop old connections before committing the account route, then publish each Finder route after handoff.
     func updateProxyPolicy(account: AccountStore.Account, userID: String, entries: [AccountVault.Entry],
-                           blocked: Bool, commit: () throws -> Void) async throws {
+                           proxy: ServerProxy?, commit: () throws -> Void) async throws {
         guard FinderAccess.signingTeam != nil else { try commit(); return }
         guard FinderAccess.rootDirectory != nil else {
             guard try await NSFileProviderManager.domains().isEmpty else { throw FinderAccessError.unsigned }
@@ -91,26 +93,56 @@ final class FinderAccessModel {
         busy.formUnion(orphans)
         ids.formUnion(orphans)
 
-        if blocked {
-            let newlyBlocked = ids.filter { !FinderAccess.isProxyBlocked($0) }
-            do {
-                for id in ids { try FinderAccess.setProxyBlocked(true, for: id) }
-                for domain in domains {
-                    try await call(domain) { service, reply in service.cancelDirectRequests(reply: reply) }
-                }
-                try commit()
-            } catch {
-                for id in newlyBlocked { try? FinderAccess.setProxyBlocked(false, for: id); signal(id) }
-                throw error
-            }
-        } else {
-            // Leave Finder paused if the app stops before the saved proxy can be cleared.
-            try commit()
-            for id in ids {
-                do { try FinderAccess.setProxyBlocked(false, for: id); signal(id) }
-                catch { self.error = error.localizedDescription }
-            }
+        let previous = domains.map { domain in
+            let id = domain.identifier.rawValue
+            return (id, FinderAccess.proxyRoute(for: id))
         }
+        do {
+            for domain in domains { try await pauseRoute(for: domain) }
+            try commit()
+        } catch {
+            for (id, route) in previous { try? FinderAccess.setProxyRoute(route, for: id); signal(id) }
+            throw error
+        }
+        for domain in domains {
+            do { try await publishRoute(proxy, for: domain) }
+            catch { self.error = error.localizedDescription }
+        }
+        if !domains.isEmpty { await reload() }
+    }
+
+    private func pauseRoute(for domain: NSFileProviderDomain) async throws {
+        try FinderAccess.setProxyRoute(.paused, for: domain.identifier.rawValue)
+        try await call(domain) { service, reply in service.cancelDirectRequests(reply: reply) }
+    }
+
+    private func publishRoute(_ proxy: ServerProxy?, for domain: NSFileProviderDomain) async throws {
+        let id = domain.identifier.rawValue
+        if let proxy {
+            let revision = UUID()
+            let data = try JSONEncoder().encode(proxy)
+            try FinderAccess.setProxyRoute(.pending(revision), for: id)
+            try await call(domain) { service, reply in service.setProxyProfile(data, revision: revision.uuidString, reply: reply) }
+            try FinderAccess.setProxyRoute(.proxied(revision), for: id)
+        } else {
+            try FinderAccess.setProxyRoute(.system, for: id)
+        }
+        signal(id)
+    }
+
+    func retryProxy(for entry: AccountVault.Entry) async {
+        let id = FinderAccess.domainIdentifier(apiURL: entry.account.apiURL, userID: entry.userID)
+        guard !busy.contains(id), location(for: entry) != nil else { return }
+        busy.insert(id)
+        defer { busy.remove(id) }
+        error = nil
+        do {
+            let proxy = try AccountVault.proxy(for: ServerProxy.serverKey(entry.account.serverURL))
+            let domain = Self.domain(id, entry: entry)
+            try await pauseRoute(for: domain)
+            try await publishRoute(proxy, for: domain)
+        } catch { self.error = error.localizedDescription }
+        await reload()
     }
 
     // MARK: Turning on and off
@@ -129,7 +161,6 @@ final class FinderAccessModel {
         do {
             guard available else { throw FinderAccessError.unsigned }
             client = try AccountVault.client(for: account)
-            guard client.proxy == nil, !FinderAccess.isProxyBlocked(domainID) else { throw FinderAccessError.proxyBlocked }
         } catch { self.error = error.localizedDescription; return }
         var createdKey: String?
         do {
@@ -143,9 +174,10 @@ final class FinderAccessModel {
                                                           allowRemoving: false, keyID: keyID, refreshRequested: nil)
             try FinderAccess.saveConfiguration(configuration, domain: domainID)
             let domain = Self.domain(domainID, entry: entry)
+            try FinderAccess.setProxyRoute(client.proxy == nil ? .system : .paused, for: domainID)
             try await NSFileProviderManager.add(domain)
             try await hand(credential, to: domain)
-            try? await NSFileProviderManager(for: domain)?.signalEnumerator(for: .workingSet)
+            try await publishRoute(client.proxy, for: domain)
             createdKey = nil
         } catch {
             self.error = error.localizedDescription
@@ -178,7 +210,6 @@ final class FinderAccessModel {
         let client: ImmichClient
         do {
             client = try AccountVault.client(for: entry.account)
-            guard client.proxy == nil, !FinderAccess.isProxyBlocked(domainID) else { throw FinderAccessError.proxyBlocked }
         } catch { self.error = error.localizedDescription; return }
         var createdKey: String?
         do {
@@ -285,7 +316,7 @@ final class FinderAccessModel {
         signalTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled, let self else { return }
-            for location in self.locations where location.configuration != nil && !FinderAccess.isProxyBlocked(location.id) {
+            for location in self.locations where location.configuration != nil && !FinderAccess.proxyRoute(for: location.id).isPaused {
                 self.signal(location.id)
             }
         }
@@ -298,6 +329,11 @@ final class FinderAccessModel {
         }
         timer = Task { [weak self] in
             await self?.reload()
+            if let self, self.locations.contains(where: { $0.proxyRoute.isPaused }) {
+                for entry in (try? AccountVault.loadEntries()) ?? [] where self.location(for: entry)?.proxyRoute.isPaused == true {
+                    await self.retryProxy(for: entry)
+                }
+            }
             while !Task.isCancelled {
                 self?.signalSoon()
                 try? await Task.sleep(for: .seconds(600))
@@ -364,7 +400,7 @@ final class FinderAccessModel {
 }
 
 enum FinderAccessError: LocalizedError {
-    case unsigned, wrongAccount, noService, keyKept, busy, proxyBlocked
+    case unsigned, wrongAccount, noService, keyKept, busy
     /// The server refused a key limited to `FinderAccessModel.permissions` (400), with its message.
     case permissionsRefused(String?)
 
@@ -375,7 +411,6 @@ enum FinderAccessError: LocalizedError {
         case .noService: String(localized: "Finder didn't respond. Try again in a moment.")
         case .keyKept: String(localized: "The Finder key couldn't be deleted from the server.")
         case .busy: String(localized: "Finder access is updating for this server. Try again in a moment.")
-        case .proxyBlocked: String(localized: "Finder access is paused while this server uses a proxy.")
         case .permissionsRefused(let detail):
             [String(localized: "This server didn't accept a key limited to what Finder access needs, so no key was made. Update Immich, or sign in to this account with an API key you created to let Finder use that key."),
              detail].compactMap { $0 }.joined(separator: " ")

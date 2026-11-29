@@ -12,7 +12,35 @@ enum AccountVault {
     private struct Contents: Codable {
         var entries: [Entry] = []
         var selected: String?
-        var serverProxies: [String: ServerProxy]?
+        var serverProxies: [String: ProxyProfile]?
+    }
+
+    enum ProxyProfile: Codable, Equatable {
+        case configured(ServerProxy)
+        case invalid
+
+        init(from decoder: Decoder) throws {
+            if let proxy = try? ServerProxy(from: decoder) { self = .configured(proxy) }
+            else { self = .invalid }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            switch self {
+            case .configured(let proxy): try proxy.encode(to: encoder)
+            case .invalid:
+                // Persist the invalid state so an unrelated account save cannot enable a direct connection.
+                var container = encoder.singleValueContainer()
+                try container.encode(["invalid": true])
+            }
+        }
+    }
+
+    enum ProxyError: LocalizedError {
+        case invalidProfile
+
+        var errorDescription: String? {
+            String(localized: "The saved proxy is invalid. Edit or clear the proxy settings for this server.")
+        }
     }
     private static var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
@@ -62,10 +90,18 @@ enum AccountVault {
         UserDefaults.standard.bool(forKey: "accountVaultMigrated") ? nil : AccountStore.load()
     }
     static func loadEntries() throws -> [Entry] { try read().entries }
-    static func loadProxies() throws -> [String: ServerProxy] { try read().serverProxies ?? [:] }
+    static func proxyProfile(for key: String) throws -> ProxyProfile? { try read().serverProxies?[key] }
+
+    static func proxy(for key: String) throws -> ServerProxy? {
+        switch try proxyProfile(for: key) {
+        case .some(.configured(let proxy)): proxy
+        case .some(.invalid): throw ProxyError.invalidProfile
+        case nil: nil
+        }
+    }
 
     static func client(for account: AccountStore.Account) throws -> ImmichClient {
-        let proxy = try loadProxies()[ServerProxy.serverKey(account.serverURL)]
+        let proxy = try proxy(for: ServerProxy.serverKey(account.serverURL))
         return try client(for: account, proxy: proxy)
     }
 
@@ -85,7 +121,7 @@ enum AccountVault {
 
     private static func setProxy(_ proxy: ServerProxy?, for serverURL: URL, in contents: inout Contents) {
         var proxies = contents.serverProxies ?? [:]
-        proxies[ServerProxy.serverKey(serverURL)] = proxy
+        proxies[ServerProxy.serverKey(serverURL)] = proxy.map(ProxyProfile.configured)
         contents.serverProxies = proxies.isEmpty ? nil : proxies
     }
     static func selectedEntry() throws -> Entry? {

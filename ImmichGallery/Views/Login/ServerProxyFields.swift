@@ -66,10 +66,6 @@ struct ServerProxySettings: View {
 
             if let fields = Binding($draft) {
                 ServerProxyFields(draft: fields)
-                if fields.wrappedValue.enabled {
-                    Text("Finder access is paused while this server uses a proxy.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
             }
 
             AccountOperationStatus(operation: operation)
@@ -89,8 +85,11 @@ struct ServerProxySettings: View {
         .padding(24)
         .frame(width: 420)
         .task {
-            do { draft = ServerProxyDraft(try AccountVault.loadProxies()[ServerProxy.serverKey(entry.account.serverURL)]) }
-            catch { operation.error = error.localizedDescription }
+            do { draft = ServerProxyDraft(try AccountVault.proxy(for: ServerProxy.serverKey(entry.account.serverURL))) }
+            catch AccountVault.ProxyError.invalidProfile {
+                draft = ServerProxyDraft()
+                operation.error = AccountVault.ProxyError.invalidProfile.localizedDescription
+            } catch { operation.error = error.localizedDescription }
         }
     }
 }

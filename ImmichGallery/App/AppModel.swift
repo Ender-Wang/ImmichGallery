@@ -18,7 +18,6 @@ final class AppModel {
         }
     }
     private(set) var entries: [AccountVault.Entry] = []
-    private(set) var proxyServers: Set<String> = []
     private(set) var switching = false
     private(set) var currentAccountID: String?
     var accountError: String?
@@ -33,7 +32,6 @@ final class AppModel {
 
     private func refreshEntries() throws {
         entries = try AccountVault.loadEntries()
-        proxyServers = Set(try AccountVault.loadProxies().keys)
     }
 
     func restore() async {
@@ -95,19 +93,19 @@ final class AppModel {
         let account = AccountStore.Account(serverURL: authed.serverURL, apiURL: authed.apiURL, credential: credential)
         let id = account.apiURL.absoluteString + "|" + user.id
         let key = ServerProxy.serverKey(account.serverURL)
-        let oldProxy = try AccountVault.loadProxies()[key]
+        let proxyChanged = try AccountVault.proxyProfile(for: key) != authed.proxy.map(AccountVault.ProxyProfile.configured)
         let changedServer = entries.first { $0.id == id }.map { ServerProxy.serverKey($0.account.serverURL) != key } == true
-        if oldProxy != authed.proxy || changedServer || authed.proxy != nil {
-            try await FinderAccessModel.shared.updateProxyPolicy(account: account, userID: user.id, entries: entries, blocked: authed.proxy != nil) {
+        if proxyChanged || changedServer || authed.proxy != nil {
+            try await FinderAccessModel.shared.updateProxyPolicy(account: account, userID: user.id, entries: entries, proxy: authed.proxy) {
                 try AccountVault.save(account: account, user: user, proxy: authed.proxy)
-                if oldProxy != authed.proxy { ImmichClient.invalidateAccountSessions(serverURL: account.serverURL) }
+                if proxyChanged { ImmichClient.invalidateAccountSessions(serverURL: account.serverURL) }
             }
         } else {
             try AccountVault.save(account: account, user: user)
         }
         try refreshEntries()
         currentAccountID = id
-        let changedActiveRoute = oldProxy != authed.proxy && services.map {
+        let changedActiveRoute = proxyChanged && services.map {
             ServerProxy.serverKey($0.client.serverURL) == key
         } == true
         start(client: authed, user: user, cacheUserID: user.id, preservingCache: changedActiveRoute)
@@ -119,7 +117,7 @@ final class AppModel {
         defer { switching = false }
         let account = entry.account
         let key = ServerProxy.serverKey(account.serverURL)
-        let oldProxy = try AccountVault.loadProxies()[key]
+        let proxyChanged = try AccountVault.proxyProfile(for: key) != proxy.map(AccountVault.ProxyProfile.configured)
         let candidate = try AccountVault.client(for: account, proxy: proxy)
         guard try await candidate.currentUser().id == entry.userID else {
             throw ImmichError.http(400, String(localized: "The server answered for a different account."))
@@ -127,15 +125,14 @@ final class AppModel {
 
         let active = services.flatMap { ServerProxy.serverKey($0.client.serverURL) == key ? $0 : nil }
         let replacement: ImmichClient?
-        if let active, let credential = active.client.credential, oldProxy != proxy {
+        if let active, let credential = active.client.credential, proxyChanged {
             let activeAccount = AccountStore.Account(serverURL: active.client.serverURL, apiURL: active.client.apiURL, credential: credential)
             replacement = try AccountVault.client(for: activeAccount, proxy: proxy)
         } else { replacement = nil }
 
-        try await FinderAccessModel.shared.updateProxyPolicy(account: account, userID: entry.userID, entries: entries, blocked: proxy != nil) {
+        try await FinderAccessModel.shared.updateProxyPolicy(account: account, userID: entry.userID, entries: entries, proxy: proxy) {
             try AccountVault.saveProxy(proxy, for: account.serverURL)
-            if oldProxy != proxy { ImmichClient.invalidateAccountSessions(serverURL: account.serverURL) }
-            if proxy != nil { proxyServers.insert(key) } else { proxyServers.remove(key) }
+            if proxyChanged { ImmichClient.invalidateAccountSessions(serverURL: account.serverURL) }
             if let active, let replacement {
                 start(client: replacement, user: active.user, cacheUserID: active.cacheUserID, preservingCache: true)
             }

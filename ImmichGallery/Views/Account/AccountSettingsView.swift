@@ -134,7 +134,7 @@ struct AccountSwitcherView: View {
                         } else {
                             Button("Switch") { operation.run { try await app.switchAccount(entry) } }
                         }
-                        Button("Proxy…") { editingProxy = entry }
+                        Button("Proxy") { editingProxy = entry }
                         Button("Remove", role: .destructive) {
                             operation.run { try app.removeAccount(entry) }
                         }.help("Remove saved credentials from this Mac")

@@ -347,55 +347,30 @@ struct AssetVideoPlayer: View {
     var onFinished: (@MainActor @Sendable () -> Void)?
     var onProgress: (@MainActor @Sendable () -> Void)?
     var onFailed: (@MainActor @Sendable () -> Void)?
-    @State private var file: URL?
     @State private var error: String?
 
     var body: some View {
-        if client.proxy == nil {
-            player(url: client.videoURL(assetID), headers: client.credential?.headers ?? [:])
+        if let error {
+            Label(error, systemImage: "exclamationmark.triangle").padding()
         } else {
-            Group {
-                if let file { player(url: file, headers: [:]) }
-                else if let error { Label(error, systemImage: "exclamationmark.triangle").padding() }
-                else { ProgressView("Downloading video…") }
-            }
-            .task {
-                do {
-                    let url = try await client.downloadVideoForPlayback(assetID)
-                    guard !Task.isCancelled else {
-                        MacTransferCache.release(url.deletingLastPathComponent(), remove: true)
-                        return
-                    }
-                    file = url
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    self.error = error.localizedDescription
-                    onFailed?()
-                }
-            }
-            .onDisappear {
-                if let file { MacTransferCache.release(file.deletingLastPathComponent(), remove: true) }
-                file = nil
-                error = nil
-            }
+            VideoPlayerView(client: client, assetID: assetID, showsControls: showsControls, playing: playing,
+                            onFinished: onFinished, onProgress: onProgress, onFailed: { failure in
+                if client.proxy != nil { error = failure?.localizedDescription ?? String(localized: "Couldn’t stream this video through the proxy.") }
+                onFailed?()
+            })
         }
-    }
-
-    private func player(url: URL, headers: [String: String]) -> some View {
-        VideoPlayerView(url: url, headers: headers, showsControls: showsControls, playing: playing,
-                        onFinished: onFinished, onProgress: onProgress, onFailed: onFailed)
     }
 }
 
 /// Sound settings persist across assets and app launches.
 struct VideoPlayerView: NSViewRepresentable {
-    let url: URL
-    let headers: [String: String]
+    let client: ImmichClient
+    let assetID: String
     var showsControls = true
     var playing = true
     var onFinished: (@MainActor @Sendable () -> Void)?
     var onProgress: (@MainActor @Sendable () -> Void)?
-    var onFailed: (@MainActor @Sendable () -> Void)?
+    var onFailed: (@MainActor @Sendable (Error?) -> Void)?
     @AppStorage("viewer.videoLoop") private var loop = false
     @AppStorage("viewer.videoSpeed") private var speed = 1.0
 
@@ -405,11 +380,22 @@ struct VideoPlayerView: NSViewRepresentable {
         view.allowsPictureInPicturePlayback = showsControls
         view.showsFullScreenToggleButton = false
         view.videoGravity = .resizeAspect
-        let options: [String: Any] = url.isFileURL
-            ? [AVURLAssetReferenceRestrictionsKey: NSNumber(value: AVAssetReferenceRestrictions.forbidAll.rawValue)]
-            : ["AVURLAssetHTTPHeaderFieldsKey": headers]
-        let item = AVPlayerItem(asset: AVURLAsset(url: url, options: options))
+        let asset: AVURLAsset
+        if client.proxy != nil {
+            let loader = ProxyVideoResourceLoader(client: client, assetID: assetID)
+            asset = AVURLAsset(url: loader.url, options: [
+                AVURLAssetReferenceRestrictionsKey: NSNumber(value: AVAssetReferenceRestrictions.forbidAll.rawValue)
+            ])
+            asset.resourceLoader.setDelegate(loader, queue: .main)
+            context.coordinator.loader = loader
+        } else {
+            asset = AVURLAsset(url: client.videoURL(assetID), options: [
+                "AVURLAssetHTTPHeaderFieldsKey": client.credential?.headers ?? [:]
+            ])
+        }
+        let item = AVPlayerItem(asset: asset)
         let player = AVPlayer(playerItem: item)
+        if client.proxy != nil { player.automaticallyWaitsToMinimizeStalling = false }
         player.isMuted = UserDefaults.standard.bool(forKey: "viewer.videoMuted")
         player.volume = UserDefaults.standard.object(forKey: "viewer.videoVolume") as? Float ?? 1
         view.player = player
@@ -443,7 +429,8 @@ struct VideoPlayerView: NSViewRepresentable {
     @MainActor final class Coordinator {
         var onFinished: (@MainActor @Sendable () -> Void)?
         var onProgress: (@MainActor @Sendable () -> Void)?
-        var onFailed: (@MainActor @Sendable () -> Void)?
+        var onFailed: (@MainActor @Sendable (Error?) -> Void)?
+        var loader: ProxyVideoResourceLoader?
         private weak var player: AVPlayer?
         private var progressToken: Any?
         private var lastTime = CMTime.zero
@@ -465,7 +452,8 @@ struct VideoPlayerView: NSViewRepresentable {
             observations = [
                 item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
                     if item.status == .failed {
-                        Task { @MainActor [weak self] in self?.onFailed?() }
+                        let error = item.error
+                        Task { @MainActor [weak self] in self?.onFailed?(error) }
                     }
                 },
                 player.observe(\.volume, options: [.new]) { player, _ in UserDefaults.standard.set(player.volume, forKey: "viewer.videoVolume") },
@@ -484,6 +472,8 @@ struct VideoPlayerView: NSViewRepresentable {
         }
 
         func stop() {
+            loader?.stop()
+            loader = nil
             if let token { NotificationCenter.default.removeObserver(token) }
             token = nil
             observations = []
